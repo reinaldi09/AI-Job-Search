@@ -1,0 +1,772 @@
+{
+  "name": "Job OS Izza - 3. MT & Industri S1-S2 (LinkedIn)",
+  "nodes": [
+    {
+      "id": "i3000001-0001-4000-8000-000000000001",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "i3000001-0000-4000-8000-000000000000",
+      "name": "Webhook Scrape Izza MT",
+      "webhookId": "scrape-izza-mt",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {
+        "path": "scrape-izza-mt",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "i3000001-0002-4000-8000-000000000002",
+      "name": "LinkedIn MT & Healthcare Keywords",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const row = ($input.first().json.results || [])[0];\nif (!row) return [];\nconst p = row.properties || {};\nconst isActive = p['Active']?.checkbox ?? true;\nif (!isActive) return [];\n\nconst kwRaw = p['Search Keywords']?.rich_text?.[0]?.plain_text || '';\nconst incRaw = p['Must Include']?.rich_text?.[0]?.plain_text || '';\nconst excRaw = p['Exclude Keywords']?.rich_text?.[0]?.plain_text || '';\nconst locRaw = p['Location']?.rich_text?.[0]?.plain_text || 'Indonesia';\nconst requireVisaAbroad = p['Require Visa / Relocation (Abroad)']?.checkbox ?? true;\n\nconst queries = kwRaw.split(',').map(s => s.trim()).filter(Boolean);\nconst locations = locRaw.split(',').map(s => s.trim()).filter(Boolean);\nconst includeKeywords = incRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\nconst excludeKeywords = excRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\n\nconst domesticMarkers = ['indonesia', 'jakarta', 'jabodetabek', 'cikarang', 'bekasi', 'bandung', 'surabaya', 'tangerang', 'depok', 'bogor', 'semarang', 'yogyakarta', 'jogja', 'medan', 'palembang', 'bali', 'karawang', 'batam', 'makassar', 'remote'];\n\nconst items = [];\nfor (const loc of locations) {\n  const isDomestic = domesticMarkers.some(d => loc.toLowerCase().includes(d));\n  const isAbroad = !isDomestic;\n  // Normalize \"Jabodetabek\" -> \"Jakarta Metropolitan Area\" for LinkedIn geo search\n  const linkedinLoc = loc.toLowerCase() === 'jabodetabek' ? 'Jakarta Metropolitan Area' : loc;\n\n  for (const q of queries) {\n    const finalQuery = (isAbroad && requireVisaAbroad)\n      ? `${q} (\"relocation\" OR \"visa sponsorship\" OR \"visa provided\")`\n      : q;\n    items.push({\n      json: {\n        query: finalQuery,\n        raw_query: q,\n        location: linkedinLoc,\n        is_abroad: isAbroad,\n        visa_filter_applied: isAbroad && requireVisaAbroad,\n        includeKeywords,\n        excludeKeywords\n      }\n    });\n  }\n}\n\n// Cap to 12 combinations per run to keep execution fast and avoid rate limits\nreturn items.slice(0, 12);"
+      }
+    },
+    {
+      "id": "i3000001-0003-4000-8000-000000000003",
+      "name": "Fetch LinkedIn MT Jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        480,
+        80
+      ],
+      "parameters": {
+        "url": "=https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={{ encodeURIComponent($json.query) }}&location={{ encodeURIComponent($json.location) }}&start=0",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2500
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "i3000001-0004-4000-8000-000000000004",
+      "name": "Parse & Filter MT Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const results = [];\nconst seenUrls = new Set();\n\nconst unescapeHtml = (s) => String(s || '')\n  .replace(/&amp;/g, '&')\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>')\n  .replace(/&quot;/g, '\"')\n  .replace(/&#39;/g, \"'\")\n  .replace(/&nbsp;/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nfor (const item of $input.all()) {\n  const html = item.json.data || '';\n  const cards = html.split('<li>').slice(1);\n  for (const c of cards) {\n    const mTitle = c.match(/base-search-card__title[^>]*>([\\s\\S]*?)<\\/h3>/);\n    const mComp = c.match(/base-search-card__subtitle[^>]*>[\\s\\S]*?<a[^>]*>([\\s\\S]*?)<\\/a>/) ||\n                  c.match(/base-search-card__subtitle[^>]*>([\\s\\S]*?)<\\/h4>/);\n    const mLoc = c.match(/job-search-card__location[^>]*>([\\s\\S]*?)<\\/span>/);\n    const mLink = c.match(/href=\"(https:\\/\\/[^\"]*linkedin\\.com\\/jobs\\/view\\/[^\"]+)\"/);\n    const mDate = c.match(/datetime=\"(\\d{4}-\\d{2}-\\d{2})\"/);\n\n    if (!mTitle || !mLink) continue;\n    const position = unescapeHtml(mTitle[1]);\n    const companyRaw = mComp ? unescapeHtml(mComp[1]) : 'Company';\n    const location = mLoc ? unescapeHtml(mLoc[1]) : 'Indonesia';\n    const url = mLink[1].split('?')[0];\n    const date = mDate ? mDate[1] : new Date().toISOString().split('T')[0];\n\n    const lowerPos = position.toLowerCase();\n    const keepKeywords = $('LinkedIn MT & Healthcare Keywords').first().json.includeKeywords || [];\n    const excludeKeywords = $('LinkedIn MT & Healthcare Keywords').first().json.excludeKeywords || [];\n    if (keepKeywords.length && !keepKeywords.some(k => lowerPos.includes(k))) continue;\n    if (excludeKeywords.some(ex => lowerPos.includes(ex))) continue;\n    if (seenUrls.has(url)) continue;\n    seenUrls.add(url);\n\n    results.push({\n      json: {\n        company: `${companyRaw} (${location})`.slice(0, 95),\n        position: position.slice(0, 95),\n        url,\n        date,\n        raw_text: `LinkedIn MT / Corporate / Healthcare Staff Opening\\nCompany: ${companyRaw}\\nPosition: ${position}\\nLocation: ${location}\\nPosted: ${date}\\nLink: ${url}`\n      }\n    });\n  }\n}\n\nreturn results.slice(0, 8);"
+      }
+    },
+    {
+      "id": "i3000001-0005-4000-8000-000000000005",
+      "name": "Check Duplicate in Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID_TRACK_B/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filter: { property: 'Source Link', url: { equals: $json.url } } }) }}"
+      }
+    },
+    {
+      "id": "i3000001-0006-4000-8000-000000000006",
+      "name": "If New MT Job",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c-izm-1",
+              "leftValue": "={{ $json.results.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "i3000001-0007-4000-8000-000000000007",
+      "name": "Insert MT Job into Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        64
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_INBOX_DB_ID_TRACK_B' },\n  properties: {\n    'Company / Source': { title: [{ text: { content: $('Parse & Filter MT Jobs').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse & Filter MT Jobs').item.json.position } }] },\n    'Job Track': { select: { name: 'MT & Industri' } },\n    Platform: { select: { name: 'LinkedIn' } },\n    'Workflow Status': { select: { name: 'Inbox' } },\n    'Generate Docs': { multi_select: [{ name: 'Generate Email' }, { name: 'Generate Cover Letter' }, { name: 'Tailor CV' }] },\n    'Move to Tracking': { checkbox: true },\n    'Scraped Date': { date: { start: $('Parse & Filter MT Jobs').item.json.date } },\n    'Source Link': { url: $('Parse & Filter MT Jobs').item.json.url },\n    'Raw Job Description': { rich_text: [{ text: { content: $('Parse & Filter MT Jobs').item.json.raw_text } }] }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "i3000002-0001-4000-8000-000000000001",
+      "name": "Check Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "i3000002-0000-4000-8000-000000000000",
+      "name": "Webhook Generate Izza MT Docs",
+      "webhookId": "generate-izza-mt",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        520
+      ],
+      "parameters": {
+        "path": "generate-izza-mt",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "i3000002-0002-4000-8000-000000000002",
+      "name": "Get Izza MT Jobs Ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID_TRACK_B/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"and\": [{\"property\": \"Workflow Status\", \"select\": {\"equals\": \"Ready to Generate\"}}, {\"property\": \"Job Track\", \"select\": {\"equals\": \"MT & Industri\"}}]}}"
+      }
+    },
+    {
+      "id": "i3000002-0004-4000-8000-000000000004",
+      "name": "Build Izza MT Prompts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const jobsResponse = $('Get Izza MT Jobs Ready').first().json;\nconst items = [];\n\nfor (const page of (jobsResponse.results || [])) {\n  const p = page.properties || {};\n  const company = (p['Company / Source']?.title?.[0]?.plain_text) || 'Company';\n  const position = (p['Position']?.rich_text?.[0]?.plain_text) || 'Management Trainee / Healthcare Staff';\n  const rawDesc = (p['Raw Job Description']?.rich_text?.[0]?.plain_text) || '';\n  const sourceLink = p['Source Link']?.url || '';\n  const contactEmail = p['Contact Email']?.email || null;\n  const moveToTracking = p['Move to Tracking']?.checkbox ?? true;\n  const selectedDocs = (p['Generate Docs']?.multi_select || []).map(x => x.name);\n\n  const wantEmail = selectedDocs.length === 0 || selectedDocs.includes('Generate Email');\n  const wantCoverLetter = selectedDocs.length === 0 || selectedDocs.includes('Generate Cover Letter');\n  const wantTailorCv = selectedDocs.length === 0 || selectedDocs.includes('Tailor CV');\n\n  const prompt = `You are an elite Executive Career Strategist and Corporate/MT Application Coach for Ns. Izzati Adha Pratitis, S.Kep., M.Kep.\n\nCANDIDATE PROFESSIONAL PROFILE (FACTUAL):\n- Full Name: Ns. Izzati Adha Pratitis, S.Kep., M.Kep. (Bandung, Indonesia | Open to Remote/WFA/WFO)\n- Contact: candidate@example.com | LinkedIn: https://linkedin.com/in/izzatiap/\n- Education:\n  1. Master of Nursing (M.Kep.), Critical Care Nursing — Universitas Padjadjaran (2025–2026), GPA 3.88/4.00.\n  2. Professional Nurse Program (Ners) — Universitas Sriwijaya (2023–2024), GPA 4.00/4.00.\n  3. Bachelor of Nursing Science (S.Kep.) — Universitas Sriwijaya (2019–2023), GPA 3.70/4.00.\n- Corporate, Project Management, Digital Health & Clinical Leadership Experience:\n  1. Project Manager & Research Assistant — Universitas Padjadjaran (Feb 2026–Present): Leads interdisciplinary digital health projects across nursing, research, and technology teams; manages external partner communication, timelines, budget allocation, QA/safety review, and structured documentation.\n  2. Key Innovation Projects:\n     - ViSTeN 3D Virtual Nursing OSCE Simulator (Project Manager): Scenario design, workflow logic, quality & safety validation.\n     - Remote Sensing Wearable Device for Fall Detection & SMART-BP Care: Evidence synthesis, risk classification, escalation workflows.\n     - AI WhatsApp Chatbot for ICU Family Support (Master's Thesis): Pilot study with 44 participants analyzed via ANCOVA.\n  3. Clinical Experience: RSUP Dr. Hasan Sadikin Bandung (ED, CICU, MICU, GICU) & RSUP Dr. Mohammad Hoesin Palembang — high-pressure decision making, triage prioritization, medication safety, stakeholder/patient communication.\n  4. Honors & Certifications: BTCLS Certified (PPNI 2024), Registered Copyright (HKI ID 000503939), Bronze Medal ASEAN AISEEF 2024, 7 peer-reviewed publications.\n- Transferable Corporate/MT Strengths: Cross-functional project management, budget & timeline governance, structured analytical problem-solving (ANCOVA/data analysis), stakeholder communication, quality & risk/safety compliance, AI & digital workflow literacy (n8n, Google Workspace).\n\nTARGET LINKEDIN OPENING (Management Trainee / Corporate / Healthcare / General Industry):\nCompany: ${company}\nRole: ${position}\nJob Details:\n${rawDesc}\n\nWRITING & FORMATTING RULES (CRITICAL):\n- Frame Izza's Master's degree (M.Kep., GPA 3.88 & Ners GPA 4.00), Unpad Project Manager leadership, analytical rigor, and high-stakes clinical risk management as a high-potential Management Trainee / Corporate Staff / Health-Tech Specialist asset.\n- Match the language of the job posting (crisp, executive English or formal Indonesian).\n- Format \"email_md\", \"cover_letter_md\", and \"tailored_cv_md\" in clean Markdown (.md).\n\n1. \"email_md\" (${wantEmail ? 'REQUIRED' : 'Return \"\"'}):\n   Polished, persuasive Application Email (180–240 words) in Markdown with **Subject:**, strong opening hook, 3 quantified corporate/leadership proof points (Unpad Project Manager for cross-functional health-tech teams, M.Kep GPA 3.88 / Ners GPA 4.00 + ANCOVA data rigor, and high-stakes risk/safety management + HKI & ASEAN Bronze Medal), and clear CTA.\n\n2. \"cover_letter_md\" (${wantCoverLetter ? 'REQUIRED' : 'Return \"\"'}):\n   Comprehensive 4-paragraph Cover Letter (320–430 words) in Markdown connecting her cross-functional project leadership, analytical/research mindset, and clinical safety discipline to ${position} at ${company}.\n\n3. \"tailored_cv_md\" (${wantTailorCv ? 'REQUIRED' : 'Return \"\"'}):\n   Markdown (.md) CV Tailoring Blueprint: Executive Summary, Top Matched ATS Keywords, and 5 tailored impact bullets.\n\n4. \"cv_doc_summary\":\n   A single, sharp plain-text paragraph (400–550 characters, NO markdown symbols) to replace {{PROFESSIONAL_SUMMARY}} inside Izza's Google Docs Professional CV template, tailored specifically to ${position} at ${company}.\n\n5. \"cv_doc_clinical_skills\":\n   Plain-text comma-separated list of clinical, compliance, and safety skills tailored to ${position} to replace {{CLINICAL_SKILLS}}.\n\n6. \"cv_doc_project_ai_skills\":\n   Plain-text comma-separated list of project management, analytical, AI, and corporate skills tailored to ${position} to replace {{PROJECT_AI_SKILLS}}.\n\nRespond STRICTLY in valid JSON object with keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_summary\", \"cv_doc_clinical_skills\", \"cv_doc_project_ai_skills\".`;\n\n  items.push({\n    json: {\n      inbox_page_id: page.id,\n      company,\n      position,\n      rawDesc,\n      sourceLink,\n      contactEmail,\n      moveToTracking,\n      jobTrack: 'MT & Industri',\n      platform: 'LinkedIn',\n      wantTailorCv,\n      selectedDocs,\n      prompt\n    }\n  });\n}\n\nreturn items;"
+      }
+    },
+    {
+      "id": "i3000002-0005-4000-8000-000000000005",
+      "name": "OpenAI Generate Izza MT Docs",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "options": {
+          "systemMessage": "You are an elite Executive Career Strategist for Ns. Izzati Adha Pratitis, S.Kep., M.Kep. Respond STRICTLY with a valid raw JSON object (no ```json wrapper) containing keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_summary\", \"cv_doc_clinical_skills\", \"cv_doc_project_ai_skills\". Every field must be a string."
+        }
+      }
+    },
+    {
+      "id": "i3000002-0005-4000-8000-000000000099",
+      "name": "OpenAI Chat Model (GPT-4o)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        720,
+        640
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "gpt-4o"
+        },
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "id": "i3000002-0006-4000-8000-000000000006",
+      "name": "Parse Izza MT Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const job = $('Build Izza MT Prompts').item.json;\nlet rawContent = $input.item.json.output || $input.item.json.text || $input.item.json.choices?.[0]?.message?.content || '{}';\nrawContent = String(rawContent).replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/\\s*```$/, '').trim();\nlet parsed = {};\ntry {\n  parsed = JSON.parse(rawContent);\n} catch (e) {\n  const m = rawContent.match(/\\{[\\s\\S]*\\}/);\n  if (m) {\n    try { parsed = JSON.parse(m[0]); } catch (e2) { parsed = { email_md: rawContent }; }\n  } else {\n    parsed = { email_md: rawContent };\n  }\n}\n\nconst toStr = (v) => {\n  if (!v) return '';\n  if (typeof v === 'string') return v;\n  if (v.subject && v.body) return `**Subject:** ${v.subject}\\n\\n${v.body}`;\n  return JSON.stringify(v, null, 2);\n};\n\nconst sanitize = s => String(s || 'Company').replace(/[\\\\/<>:\"|?*\\n\\r]/g, ' ').trim().slice(0, 40);\n\nreturn [{\n  json: {\n    ...job,\n    cv_file_name: `CV Professional - Izzati Adha Pratitis - ${sanitize(job.company)} (${sanitize(job.position)})`,\n    generated_email: toStr(parsed.email_md || parsed.email).slice(0, 1900),\n    generated_cover_letter: toStr(parsed.cover_letter_md || parsed.cover_letter).slice(0, 1900),\n    tailored_cv: toStr(parsed.tailored_cv_md || parsed.tailored_cv).slice(0, 1900),\n    cv_doc_summary: toStr(parsed.cv_doc_summary) || 'Master of Nursing graduate (M.Kep., GPA 3.88/4.00) and Project Manager with 3+ years of cross-functional project execution, clinical quality & safety governance, data analysis, and digital health innovation.',\n    cv_doc_clinical_skills: toStr(parsed.cv_doc_clinical_skills) || 'Patient safety & quality compliance, protocol review, clinical risk assessment, emergency prioritization, stakeholder & patient education.',\n    cv_doc_project_ai_skills: toStr(parsed.cv_doc_project_ai_skills) || 'Cross-functional project management, partner coordination, budget & timeline allocation, data analysis (ANCOVA), AI workflow evaluation, structured documentation.'\n  }\n}];"
+      }
+    },
+    {
+      "id": "i3000002-0007-4000-8000-000000000007",
+      "name": "Duplicate Professional CV into MasterCV_Izza_MT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files/YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID/copy",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDocsOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  name: $json.cv_file_name,\n  parents: ['YOUR_GOOGLE_DRIVE_OUTPUT_FOLDER_ID']\n}) }}"
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "i3000002-0008-4000-8000-000000000008",
+      "name": "Fill Tailored Professional CV in Google Docs",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1440,
+        420
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentURL": "={{ $json.id }}",
+        "simple": false,
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "replaceAll",
+              "text": "{{PROFESSIONAL_SUMMARY}}",
+              "replaceText": "={{ $('Parse Izza MT Output').item.json.cv_doc_summary }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{CLINICAL_SKILLS}}",
+              "replaceText": "={{ $('Parse Izza MT Output').item.json.cv_doc_clinical_skills }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{PROJECT_AI_SKILLS}}",
+              "replaceText": "={{ $('Parse Izza MT Output').item.json.cv_doc_project_ai_skills }}",
+              "matchCase": true
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "i3000002-0009-4000-8000-000000000009",
+      "name": "Save Generated MT Docs to Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        420
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/pages/{{ $('Parse Izza MT Output').item.json.inbox_page_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  properties: {\n    'Workflow Status': { select: { name: 'Generated & Moved' } },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse Izza MT Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse Izza MT Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse Izza MT Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Professional CV into MasterCV_Izza_MT').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "i3000002-0010-4000-8000-000000000010",
+      "name": "If Move to Tracking Checked",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c-izm-m1",
+              "leftValue": "={{ $('Parse Izza MT Output').item.json.moveToTracking }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "i3000002-0011-4000-8000-000000000011",
+      "name": "Copy MT Job + Docs to DB Applications — Izza",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        404
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_TRACKING_DB_ID_TRACK_B' },\n  properties: {\n    Company: { title: [{ text: { content: $('Parse Izza MT Output').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse Izza MT Output').item.json.position } }] },\n    'Job Track': { select: { name: 'MT & Industri' } },\n    Platform: { select: { name: 'LinkedIn' } },\n    Status: { multi_select: [{ name: 'Applied' }] },\n    'Next Action': { multi_select: [{ name: 'Send email' }] },\n    'Application Date': { date: { start: new Date().toISOString().split('T')[0] } },\n    'Reference Link': { url: $('Parse Izza MT Output').item.json.sourceLink },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse Izza MT Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse Izza MT Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse Izza MT Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Professional CV into MasterCV_Izza_MT').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  },\n  children: [\n    {\n      object: 'block',\n      type: 'callout',\n      callout: {\n        icon: { type: 'emoji', emoji: '💼' },\n        rich_text: [\n          { type: 'text', text: { content: 'Tailored Professional CV (in MasterCV_Izza_MT): ' } },\n          { type: 'text', text: { content: 'Open Google Docs CV', link: { url: `https://docs.google.com/document/d/${$('Duplicate Professional CV into MasterCV_Izza_MT').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` } } },\n          { type: 'text', text: { content: '  |  ' } },\n          { type: 'text', text: { content: 'Download PDF Instantly', link: { url: `https://docs.google.com/document/d/${$('Duplicate Professional CV into MasterCV_Izza_MT').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/export?format=pdf` } } }\n        ]\n      }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '✉️ Generated Corporate / MT Application Email (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza MT Output').item.json.generated_email || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📄 Generated Corporate / MT Cover Letter (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza MT Output').item.json.generated_cover_letter || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📑 Tailored Professional CV Summary (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza MT Output').item.json.tailored_cv || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📌 Original LinkedIn Job Posting' } }] }\n    },\n    {\n      object: 'block',\n      type: 'paragraph',\n      paragraph: { rich_text: [{ type: 'text', text: { content: $('Parse Izza MT Output').item.json.rawDesc } }] }\n    }\n  ]\n}) }}"
+      }
+    },
+    {
+      "id": "cfg-7qfWYKEYGcdcPfDv",
+      "name": "Fetch Notion Search Config",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_SEARCH_CONFIG_DB_ID/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"property\": \"Track\", \"title\": {\"equals\": \"Izza - MT & Industri\"}}}"
+      }
+    }
+  ],
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Scrape Izza MT": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LinkedIn MT & Healthcare Keywords": {
+      "main": [
+        [
+          {
+            "node": "Fetch LinkedIn MT Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch LinkedIn MT Jobs": {
+      "main": [
+        [
+          {
+            "node": "Parse & Filter MT Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Filter MT Jobs": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate in Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate in Izza Inbox": {
+      "main": [
+        [
+          {
+            "node": "If New MT Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If New MT Job": {
+      "main": [
+        [
+          {
+            "node": "Insert MT Job into Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Get Izza MT Jobs Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Generate Izza MT Docs": {
+      "main": [
+        [
+          {
+            "node": "Get Izza MT Jobs Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Izza MT Jobs Ready": {
+      "main": [
+        [
+          {
+            "node": "Build Izza MT Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Izza MT Prompts": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Generate Izza MT Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model (GPT-4o)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "OpenAI Generate Izza MT Docs",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Generate Izza MT Docs": {
+      "main": [
+        [
+          {
+            "node": "Parse Izza MT Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Izza MT Output": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Professional CV into MasterCV_Izza_MT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Professional CV into MasterCV_Izza_MT": {
+      "main": [
+        [
+          {
+            "node": "Fill Tailored Professional CV in Google Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill Tailored Professional CV in Google Docs": {
+      "main": [
+        [
+          {
+            "node": "Save Generated MT Docs to Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Generated MT Docs to Izza Inbox": {
+      "main": [
+        [
+          {
+            "node": "If Move to Tracking Checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Move to Tracking Checked": {
+      "main": [
+        [
+          {
+            "node": "Copy MT Job + Docs to DB Applications — Izza",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Notion Search Config": {
+      "main": [
+        [
+          {
+            "node": "LinkedIn MT & Healthcare Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

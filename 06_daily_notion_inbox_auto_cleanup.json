@@ -1,0 +1,197 @@
+{
+  "name": "Job OS — Daily Auto-Cleanup (Aldi & Izza Inbox)",
+  "nodes": [
+    {
+      "id": "cl000001-0001-4000-8000-000000000001",
+      "name": "Every Night at 00:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cl000001-0000-4000-8000-000000000000",
+      "name": "Webhook Manual Cleanup",
+      "webhookId": "run-job-os-cleanup",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {
+        "path": "run-job-os-cleanup",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "cl000001-0002-4000-8000-000000000002",
+      "name": "Target Inbox Databases",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "jsCode": "return [\n  { json: { owner: 'Aldi', db_id: 'YOUR_NOTION_INBOX_DB_ID' } },\n  { json: { owner: 'Izza', db_id: 'YOUR_NOTION_INBOX_DB_ID_TRACK_B' } }\n];"
+      }
+    },
+    {
+      "id": "cl000001-0003-4000-8000-000000000003",
+      "name": "Fetch All Inbox Rows",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.notion.com/v1/databases/{{ $json.db_id }}/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"page_size\": 100}"
+      }
+    },
+    {
+      "id": "cl000001-0004-4000-8000-000000000004",
+      "name": "Filter Skip & Expired (>7d) Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const now = Date.now();\nconst DAY_MS = 24 * 60 * 60 * 1000;\nconst toArchive = [];\n\nfor (const item of $input.all()) {\n  const results = item.json.results || [];\n  for (const page of results) {\n    const p = page.properties || {};\n    const status = p['Workflow Status']?.select?.name || 'Inbox';\n    const scrapedDateStr = p['Scraped Date']?.date?.start || page.created_time;\n    const ageDays = (now - new Date(scrapedDateStr).getTime()) / DAY_MS;\n\n    let reason = null;\n    if (status === 'Skip') {\n      reason = 'Status is Skip';\n    } else if (status === 'Inbox' && ageDays > 7) {\n      reason = `Inbox older than 7 days (${Math.floor(ageDays)}d)`;\n    } else if (status === 'Generated & Moved' && ageDays > 3) {\n      reason = `Generated & Moved older than 3 days (${Math.floor(ageDays)}d)`;\n    }\n\n    if (reason) {\n      toArchive.push({\n        json: {\n          page_id: page.id,\n          company: p['Company / Source']?.title?.[0]?.plain_text || 'Unknown',\n          status,\n          reason\n        }\n      });\n    }\n  }\n}\n\nreturn toArchive;"
+      }
+    },
+    {
+      "id": "cl000001-0005-4000-8000-000000000005",
+      "name": "Archive (Delete) from Notion Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        80
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/pages/{{ $json.page_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"archived\": true}"
+      }
+    }
+  ],
+  "connections": {
+    "Every Night at 00:00": {
+      "main": [
+        [
+          {
+            "node": "Target Inbox Databases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Manual Cleanup": {
+      "main": [
+        [
+          {
+            "node": "Target Inbox Databases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Target Inbox Databases": {
+      "main": [
+        [
+          {
+            "node": "Fetch All Inbox Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch All Inbox Rows": {
+      "main": [
+        [
+          {
+            "node": "Filter Skip & Expired (>7d) Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Skip & Expired (>7d) Rows": {
+      "main": [
+        [
+          {
+            "node": "Archive (Delete) from Notion Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

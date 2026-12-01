@@ -1,0 +1,770 @@
+{
+  "name": "Job OS Aldi - 2. AI, n8n & Freelance (Threads)",
+  "nodes": [
+    {
+      "id": "a2000001-0001-4000-8000-000000000001",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a2000001-0000-4000-8000-000000000000",
+      "name": "Webhook Scrape Threads AI",
+      "webhookId": "scrape-aldi-ai",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {
+        "path": "scrape-aldi-ai",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "a2000001-0002-4000-8000-000000000002",
+      "name": "Threads AI Search Keywords",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const row = ($input.first().json.results || [])[0];\nif (!row) return [];\nconst p = row.properties || {};\nconst isActive = p['Active']?.checkbox ?? true;\nif (!isActive) return [];\n\nconst kwRaw = p['Search Keywords']?.rich_text?.[0]?.plain_text || '';\nconst incRaw = p['Must Include']?.rich_text?.[0]?.plain_text || '';\nconst excRaw = p['Exclude Keywords']?.rich_text?.[0]?.plain_text || '';\n\nconst queries = kwRaw.split(',').map(s => s.trim()).filter(Boolean);\nconst includeKeywords = incRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\nconst excludeKeywords = excRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\n\nreturn queries.map((q, idx) => ({\n  json: { query: q, serp_type: idx % 2 === 0 ? 'tags' : 'default', includeKeywords, excludeKeywords }\n}));"
+      }
+    },
+    {
+      "id": "a2000001-0003-4000-8000-000000000003",
+      "name": "Fetch Threads AI via Jina Reader",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        480,
+        80
+      ],
+      "parameters": {
+        "url": "=https://r.jina.ai/https://www.threads.com/search?q={{ encodeURIComponent($json.query) }}&serp_type={{ $json.serp_type }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 25000
+        }
+      }
+    },
+    {
+      "id": "a2000001-0004-4000-8000-000000000004",
+      "name": "Parse & Filter AI Freelance Posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const results = [];\nconst seenUrls = new Set();\n\nconst opportunityMarkers = ['hiring', 'lowongan', 'loker', 'dibutuhkan', 'dicari', 'looking for', 'butuh', 'need', 'freelance', 'remote', 'part time', 'part-time', 'partner', 'kolaborasi', 'collab', 'project', 'proyek', 'jasa', 'open recruitment', 'dm', 'kirim cv', 'apply'];\nconst targetKeywords = $('Threads AI Search Keywords').first().json.includeKeywords || [];\nconst seekerBlocklist = $('Threads AI Search Keywords').first().json.excludeKeywords || [];\n\nfor (const item of $input.all()) {\n  const md = item.json.data || '';\n  const blocks = md.split(/\\[!\\[Image \\d+: [^\\]]*profile picture\\]\\([^)]+\\)\\]/);\n  for (let i = 1; i < blocks.length; i++) {\n    const block = blocks[i].trim();\n    const mUser = block.match(/^\\((https:\\/\\/www\\.threads\\.(?:com|net)\\/@([A-Za-z0-9_.]+))\\)/);\n    if (!mUser) continue;\n    const profileUrl = mUser[1];\n    const username = mUser[2];\n    const rest = block.slice(mUser[0].length).trim();\n\n    const mPost = rest.match(/\\((https:\\/\\/www\\.threads\\.(?:com|net)\\/@[A-Za-z0-9_.]+\\/post\\/([A-Za-z0-9_-]+))\\)/);\n    const postUrl = mPost ? mPost[1] : profileUrl;\n\n    const lines = [];\n    for (const rawLine of rest.split('\\n')) {\n      const s = rawLine.trim();\n      if (!s || s === 'Translate' || /^[\\d.,]+[KM]?$/.test(s)) continue;\n      if (/^\\[[^\\]]+\\]\\(https:\\/\\/www\\.threads\\.(?:com|net)\\//.test(s)) continue;\n      if (s.startsWith('[![Image')) break;\n      lines.push(s);\n    }\n\n    const text = lines.join('\\n').trim();\n    if (text.length < 45) continue;\n    const lower = text.toLowerCase();\n    if (seekerBlocklist.some(b => lower.includes(b))) continue;\n    if (!opportunityMarkers.some(m => lower.includes(m))) continue;\n    if (targetKeywords.length && !targetKeywords.some(k => lower.includes(k))) continue;\n    if (seenUrls.has(postUrl)) continue;\n    seenUrls.add(postUrl);\n\n    let position = text.split('\\n')[0].trim().slice(0, 75);\n    const posMatch = text.match(/(?:posisi|position|role|hiring|dicari|dibutuhkan|butuh|looking for)\\s*[:\\-–|]?\\s*([^\\n•💰📍]{4,70})/i);\n    if (posMatch) {\n      position = posMatch[1].replace(/^[ :\\-–•*⚡|]+/, '').trim().slice(0, 75);\n    }\n\n    let company = `Threads @${username}`;\n    const ptMatch = text.match(/\\b(PT\\.?\\s+[A-Z][A-Za-z0-9 .,&()\\-]{2,40})/);\n    if (ptMatch) company = ptMatch[1].trim();\n\n    const emailMatch = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);\n    const email = emailMatch ? emailMatch[0] : null;\n\n    results.push({\n      json: {\n        company: company.slice(0, 95),\n        position: position.slice(0, 95),\n        url: postUrl,\n        email,\n        date: new Date().toISOString().split('T')[0],\n        raw_text: text.slice(0, 1800)\n      }\n    });\n  }\n}\n\nreturn results.slice(0, 8);"
+      }
+    },
+    {
+      "id": "a2000001-0005-4000-8000-000000000005",
+      "name": "Check Duplicate in DB Job Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filter: { property: 'Source Link', url: { equals: $json.url } } }) }}"
+      }
+    },
+    {
+      "id": "a2000001-0006-4000-8000-000000000006",
+      "name": "If New AI Opportunity",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-ai-1",
+              "leftValue": "={{ $json.results.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a2000001-0007-4000-8000-000000000007",
+      "name": "Insert AI Job into DB Job Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        64
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_INBOX_DB_ID' },\n  properties: {\n    'Company / Source': { title: [{ text: { content: $('Parse & Filter AI Freelance Posts').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse & Filter AI Freelance Posts').item.json.position } }] },\n    'Job Track': { select: { name: 'AI & Freelance' } },\n    Platform: { select: { name: 'Threads' } },\n    'Workflow Status': { select: { name: 'Inbox' } },\n    'Generate Docs': { multi_select: [{ name: 'Generate Email' }, { name: 'Generate Cover Letter' }, { name: 'Tailor CV' }] },\n    'Move to Tracking': { checkbox: true },\n    'Scraped Date': { date: { start: $('Parse & Filter AI Freelance Posts').item.json.date } },\n    'Source Link': { url: $('Parse & Filter AI Freelance Posts').item.json.url },\n    'Raw Job Description': { rich_text: [{ text: { content: $('Parse & Filter AI Freelance Posts').item.json.raw_text } }] }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "a2000002-0001-4000-8000-000000000001",
+      "name": "Check Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a2000002-0000-4000-8000-000000000000",
+      "name": "Webhook Generate AI Docs",
+      "webhookId": "generate-aldi-ai",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        520
+      ],
+      "parameters": {
+        "path": "generate-aldi-ai",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "a2000002-0002-4000-8000-000000000002",
+      "name": "Get AI Jobs Ready to Generate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"and\": [{\"property\": \"Workflow Status\", \"select\": {\"equals\": \"Ready to Generate\"}}, {\"property\": \"Job Track\", \"select\": {\"equals\": \"AI & Freelance\"}}]}}"
+      }
+    },
+    {
+      "id": "a2000002-0004-4000-8000-000000000004",
+      "name": "Build AI Prompts per Job",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const jobsResponse = $('Get AI Jobs Ready to Generate').first().json;\nconst items = [];\n\nfor (const page of (jobsResponse.results || [])) {\n  const p = page.properties || {};\n  const company = (p['Company / Source']?.title?.[0]?.plain_text) || 'Client / Partner';\n  const position = (p['Position']?.rich_text?.[0]?.plain_text) || 'AI & Automation Specialist';\n  const rawDesc = (p['Raw Job Description']?.rich_text?.[0]?.plain_text) || '';\n  const sourceLink = p['Source Link']?.url || '';\n  const contactEmail = p['Contact Email']?.email || null;\n  const moveToTracking = p['Move to Tracking']?.checkbox ?? true;\n  const selectedDocs = (p['Generate Docs']?.multi_select || []).map(x => x.name);\n\n  const wantEmail = selectedDocs.length === 0 || selectedDocs.includes('Generate Email');\n  const wantCoverLetter = selectedDocs.length === 0 || selectedDocs.includes('Generate Cover Letter');\n  const wantTailorCv = selectedDocs.length === 0 || selectedDocs.includes('Tailor CV');\n\n  const prompt = `You are an elite AI Career Strategist and Technical Business Development Copywriter for Ahmad Reinaldi Akbar (AI & Automation Engineer, n8n & LLM Specialist).\n\nCANDIDATE AI & AUTOMATION MASTER PROFILE (FACTUAL):\n- Full Name: Ahmad Reinaldi Akbar (Bekasi, Indonesia | Remote Worldwide)\n- Contact: candidate@example.com | +62-XXX-XXXX-XXXX | LinkedIn: https://www.linkedin.com/in/ahmad-reinaldi-akbar/\n- Portfolio Website: https://reinaldi.gragih.my.id/\n- AI & Automation Experience:\n  1. Hey AI (Remote) — AI Engineer (Apr 2026 – Present): Built web app analysis tools for pharmacy, developed production RAG pipelines, and optimized LLM models.\n  2. ICU Family Mental Health Chatbot (Freelance, Remote) — Developer / Automation Engineer (Feb 2026 – Aug 2026): Built an automated AI chatbot agent for ICU family patients to support mental health using n8n.\n  3. ER Triage Analysis System (Freelance, Remote) — Automation Developer (May 2026 – Sep 2026): Architected and built an automated Emergency Room triage analysis system using n8n & AI workflows.\n  4. Michelin (PT. Multistrada Arah Sarana) — Project & Automation Engineer (Nov 2022 – Present): Enterprise industrial automation, OT/IT digital architecture standardization, and PLC/SCADA integration.\n  5. Traveloka (Remote) — Project Based Internship (May 2022 – Jun 2022): Architected and deployed an end-to-end NLP conversational AI agent using TensorFlow & LSTM models (1,000+ scraped training samples).\n  6. Bangkit Academy (Google, Tokopedia, Gojek, Traveloka) — Machine Learning Student (Feb 2022 – Jul 2022): Deep Learning (TensorFlow, CNN, NLP), supervised & unsupervised ML pipelines, Python, GCP.\n- Education: B.Eng Electrical Engineering, Sriwijaya University (GPA 3.74/4.00) | Thesis: Two-way communication system for humanoid robot based on Deep Learning | 3rd Place & Best Design KRSRI 2021.\n- Technical Stack: Python, JavaScript, n8n Workflow Automation, AI Agents, RAG Pipelines, LLM Integration, TensorFlow, NLP (LSTM/CNN), REST API Integrations, Pandas, NumPy, Scikit-Learn, GCP, Git/GitHub.\n\nTARGET THREADS OPPORTUNITY (Remote / Freelance / Part-Time / Business Partner):\nPoster / Company: ${company}\nRole / Need: ${position}\nOriginal Threads Post:\n${rawDesc}\n\nWRITING & FORMATTING RULES (CRITICAL):\n- Match the language of the Threads post (Indonesian or English). If it's a freelance/partner/startup post, write with crisp, confident, consultative authority—NOT stiff corporate jargon, and NEVER short 2-line filler!\n- Always include Ahmad's live portfolio link: https://reinaldi.gragih.my.id/\n- Format \"email_md\", \"cover_letter_md\", and \"tailored_cv_md\" in clean Markdown (.md).\n\n1. \"email_md\" (${wantEmail ? 'REQUIRED' : 'Return \"\"'}):\n   Write a high-converting Outreach Email / DM Pitch (180–250 words) in Markdown:\n   - **Subject:** Compelling subject line tailored to the project/role.\n   - Opening hook referencing their Threads post directly.\n   - 3 concise proof-point bullets (Hey AI RAG/LLM, n8n production agents like ER Triage & ICU Chatbot, and Portfolio https://reinaldi.gragih.my.id/).\n   - Clear CTA proposing a quick 15-minute discovery call or trial sprint.\n\n2. \"cover_letter_md\" (${wantCoverLetter ? 'REQUIRED' : 'Return \"\"'}):\n   Write a comprehensive, consultative 4-paragraph Proposal / Cover Letter (320–430 words) in Markdown detailing how Ahmad can deliver immediate ROI on their AI/Automation/Dev needs, backed by his Hey AI, n8n healthcare automation, Traveloka NLP, and Michelin enterprise engineering background.\n\n3. \"tailored_cv_md\" (${wantTailorCv ? 'REQUIRED' : 'Return \"\"'}):\n   Write a Markdown (.md) CV Tailoring Blueprint: Executive Summary, Matched AI/Tech Keywords, and 6 tailored impact bullets.\n\n4. \"cv_doc_summary\":\n   A single, sharp plain-text paragraph (420–560 characters, NO markdown symbols) to replace {{PROFESSIONAL_SUMMARY}} inside Ahmad's Google Docs CV AI template, ending with \"Portfolio: https://reinaldi.gragih.my.id/\".\n\n5. \"cv_doc_ai_ml_skills\":\n   Plain-text comma-separated list of AI & ML skills ordered by relevance to this opportunity to replace {{AI_ML_SKILLS}}.\n\n6. \"cv_doc_automation_data_skills\":\n   Plain-text comma-separated list of Automation & Data skills tailored to this opportunity to replace {{AUTOMATION_DATA_SKILLS}}.\n\nRespond STRICTLY in valid JSON object with keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_summary\", \"cv_doc_ai_ml_skills\", \"cv_doc_automation_data_skills\".`;\n\n  items.push({\n    json: {\n      inbox_page_id: page.id,\n      company,\n      position,\n      rawDesc,\n      sourceLink,\n      contactEmail,\n      moveToTracking,\n      jobTrack: 'AI & Freelance',\n      platform: 'Threads',\n      wantTailorCv,\n      selectedDocs,\n      prompt\n    }\n  });\n}\n\nreturn items;"
+      }
+    },
+    {
+      "id": "a2000002-0005-4000-8000-000000000005",
+      "name": "OpenAI Generate AI Pitch & CV",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "options": {
+          "systemMessage": "You are an elite AI Career Strategist and Technical Business Development Copywriter for Ahmad Reinaldi Akbar. Respond STRICTLY with a valid raw JSON object (no ```json markdown wrapper, just { ... }) containing keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_summary\", \"cv_doc_ai_ml_skills\", \"cv_doc_automation_data_skills\". Every field must be a string."
+        }
+      }
+    },
+    {
+      "id": "a2000002-0005-4000-8000-000000000099",
+      "name": "OpenAI Chat Model (GPT-4o)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        720,
+        640
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "gpt-4o"
+        },
+        "options": {
+          "temperature": 0.45
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "id": "a2000002-0006-4000-8000-000000000006",
+      "name": "Parse AI JSON Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const job = $('Build AI Prompts per Job').item.json;\nlet rawContent = $input.item.json.output || $input.item.json.text || $input.item.json.choices?.[0]?.message?.content || '{}';\nrawContent = String(rawContent).replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/\\s*```$/, '').trim();\nlet parsed = {};\ntry {\n  parsed = JSON.parse(rawContent);\n} catch (e) {\n  const m = rawContent.match(/\\{[\\s\\S]*\\}/);\n  if (m) {\n    try { parsed = JSON.parse(m[0]); } catch (e2) { parsed = { email_md: rawContent }; }\n  } else {\n    parsed = { email_md: rawContent };\n  }\n}\n\nconst toStr = (v) => {\n  if (!v) return '';\n  if (typeof v === 'string') return v;\n  if (v.subject && v.body) return `**Subject:** ${v.subject}\\n\\n${v.body}`;\n  return JSON.stringify(v, null, 2);\n};\n\nconst sanitize = s => String(s || 'Client').replace(/[\\\\/<>:\"|?*\\n\\r]/g, ' ').trim().slice(0, 40);\n\nreturn [{\n  json: {\n    ...job,\n    cv_file_name: `CV AI - Ahmad Reinaldi Akbar - ${sanitize(job.company)} (${sanitize(job.position)})`,\n    generated_email: toStr(parsed.email_md || parsed.email).slice(0, 1900),\n    generated_cover_letter: toStr(parsed.cover_letter_md || parsed.cover_letter).slice(0, 1900),\n    tailored_cv: toStr(parsed.tailored_cv_md || parsed.tailored_cv).slice(0, 1900),\n    cv_doc_summary: toStr(parsed.cv_doc_summary) || 'Results-driven Automation & AI Engineer with 3+ years of experience building scalable n8n workflows, AI agents, RAG pipelines, and LLM solutions. Portfolio: https://reinaldi.gragih.my.id/',\n    cv_doc_ai_ml_skills: toStr(parsed.cv_doc_ai_ml_skills) || 'AI Agents Development, RAG Pipelines, LLM Optimization, n8n, TensorFlow, NLP, LSTM, CNN, Supervised & Unsupervised Learning',\n    cv_doc_automation_data_skills: toStr(parsed.cv_doc_automation_data_skills) || 'Workflow Automation (n8n), REST API & Webhook Integration, Python, JavaScript, Pandas, NumPy, Scikit-Learn, SCADA/PLC Automation'\n  }\n}];"
+      }
+    },
+    {
+      "id": "a2000002-0007-4000-8000-000000000007",
+      "name": "Duplicate Master CV AI into MasterCV_Aldi_AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files/YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID/copy",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDocsOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  name: $json.cv_file_name,\n  parents: ['YOUR_GOOGLE_DRIVE_OUTPUT_FOLDER_ID']\n}) }}"
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "a2000002-0008-4000-8000-000000000008",
+      "name": "Fill Tailored CV AI in Google Docs",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1440,
+        420
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentURL": "={{ $json.id }}",
+        "simple": false,
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "replaceAll",
+              "text": "{{PROFESSIONAL_SUMMARY}}",
+              "replaceText": "={{ $('Parse AI JSON Output').item.json.cv_doc_summary }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{AI_ML_SKILLS}}",
+              "replaceText": "={{ $('Parse AI JSON Output').item.json.cv_doc_ai_ml_skills }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{AUTOMATION_DATA_SKILLS}}",
+              "replaceText": "={{ $('Parse AI JSON Output').item.json.cv_doc_automation_data_skills }}",
+              "matchCase": true
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "a2000002-0009-4000-8000-000000000009",
+      "name": "Save Generated AI Docs to DB Job Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        420
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/pages/{{ $('Parse AI JSON Output').item.json.inbox_page_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  properties: {\n    'Workflow Status': { select: { name: 'Generated & Moved' } },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse AI JSON Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse AI JSON Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse AI JSON Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Master CV AI into MasterCV_Aldi_AI').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "a2000002-0010-4000-8000-000000000010",
+      "name": "If Move to Tracking Checked",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-ai-move-1",
+              "leftValue": "={{ $('Parse AI JSON Output').item.json.moveToTracking }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a2000002-0011-4000-8000-000000000011",
+      "name": "Copy AI Job + Docs to DB Applications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        404
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_TRACKING_DB_ID' },\n  properties: {\n    Company: { title: [{ text: { content: $('Parse AI JSON Output').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse AI JSON Output').item.json.position } }] },\n    'Job Track': { select: { name: 'AI & Freelance' } },\n    Platform: { select: { name: 'Threads' } },\n    Status: { multi_select: [{ name: 'Applied' }] },\n    'Next Action': { multi_select: [{ name: 'Send email' }] },\n    'Application Date': { date: { start: new Date().toISOString().split('T')[0] } },\n    'Reference Link': { url: $('Parse AI JSON Output').item.json.sourceLink },\n    'Website for tracking progress': { url: $('Parse AI JSON Output').item.json.sourceLink },\n    'Salary Currency': { rich_text: [{ text: { content: 'IDR' } }] },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse AI JSON Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse AI JSON Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse AI JSON Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Master CV AI into MasterCV_Aldi_AI').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  },\n  children: [\n    {\n      object: 'block',\n      type: 'callout',\n      callout: {\n        icon: { type: 'emoji', emoji: '🤖' },\n        rich_text: [\n          { type: 'text', text: { content: 'Tailored Google Docs CV AI (in MasterCV_Aldi_AI): ' } },\n          { type: 'text', text: { content: 'Open Google Docs CV AI', link: { url: `https://docs.google.com/document/d/${$('Duplicate Master CV AI into MasterCV_Aldi_AI').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` } } },\n          { type: 'text', text: { content: '  |  ' } },\n          { type: 'text', text: { content: 'Download PDF Instantly', link: { url: `https://docs.google.com/document/d/${$('Duplicate Master CV AI into MasterCV_Aldi_AI').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/export?format=pdf` } } }\n        ]\n      }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '✉️ Generated Outreach Email / DM Pitch (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse AI JSON Output').item.json.generated_email || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📄 Generated Proposal / Cover Letter (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse AI JSON Output').item.json.generated_cover_letter || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📑 Tailored CV AI Summary & Bullet Points (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse AI JSON Output').item.json.tailored_cv || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📌 Original Threads Post' } }] }\n    },\n    {\n      object: 'block',\n      type: 'paragraph',\n      paragraph: { rich_text: [{ type: 'text', text: { content: $('Parse AI JSON Output').item.json.rawDesc } }] }\n    }\n  ]\n}) }}"
+      }
+    },
+    {
+      "id": "cfg-GaHbrGuLKLY53RQk",
+      "name": "Fetch Notion Search Config",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_SEARCH_CONFIG_DB_ID/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"property\": \"Track\", \"title\": {\"equals\": \"Aldi - AI & Freelance\"}}}"
+      }
+    }
+  ],
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Scrape Threads AI": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Threads AI Search Keywords": {
+      "main": [
+        [
+          {
+            "node": "Fetch Threads AI via Jina Reader",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Threads AI via Jina Reader": {
+      "main": [
+        [
+          {
+            "node": "Parse & Filter AI Freelance Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Filter AI Freelance Posts": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate in DB Job Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate in DB Job Inbox": {
+      "main": [
+        [
+          {
+            "node": "If New AI Opportunity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If New AI Opportunity": {
+      "main": [
+        [
+          {
+            "node": "Insert AI Job into DB Job Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Get AI Jobs Ready to Generate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Generate AI Docs": {
+      "main": [
+        [
+          {
+            "node": "Get AI Jobs Ready to Generate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get AI Jobs Ready to Generate": {
+      "main": [
+        [
+          {
+            "node": "Build AI Prompts per Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build AI Prompts per Job": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Generate AI Pitch & CV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model (GPT-4o)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "OpenAI Generate AI Pitch & CV",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Generate AI Pitch & CV": {
+      "main": [
+        [
+          {
+            "node": "Parse AI JSON Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI JSON Output": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Master CV AI into MasterCV_Aldi_AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Master CV AI into MasterCV_Aldi_AI": {
+      "main": [
+        [
+          {
+            "node": "Fill Tailored CV AI in Google Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill Tailored CV AI in Google Docs": {
+      "main": [
+        [
+          {
+            "node": "Save Generated AI Docs to DB Job Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Generated AI Docs to DB Job Inbox": {
+      "main": [
+        [
+          {
+            "node": "If Move to Tracking Checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Move to Tracking Checked": {
+      "main": [
+        [
+          {
+            "node": "Copy AI Job + Docs to DB Applications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Notion Search Config": {
+      "main": [
+        [
+          {
+            "node": "Threads AI Search Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

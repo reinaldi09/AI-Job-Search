@@ -1,0 +1,770 @@
+{
+  "name": "Job OS Izza - 1. Design & Tutor (Threads)",
+  "nodes": [
+    {
+      "id": "i1000001-0001-4000-8000-000000000001",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "i1000001-0000-4000-8000-000000000000",
+      "name": "Webhook Scrape Izza Design",
+      "webhookId": "scrape-izza-design",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {
+        "path": "scrape-izza-design",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "i1000001-0002-4000-8000-000000000002",
+      "name": "Threads Design Keywords",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const row = ($input.first().json.results || [])[0];\nif (!row) return [];\nconst p = row.properties || {};\nconst isActive = p['Active']?.checkbox ?? true;\nif (!isActive) return [];\n\nconst kwRaw = p['Search Keywords']?.rich_text?.[0]?.plain_text || '';\nconst incRaw = p['Must Include']?.rich_text?.[0]?.plain_text || '';\nconst excRaw = p['Exclude Keywords']?.rich_text?.[0]?.plain_text || '';\n\nconst queries = kwRaw.split(',').map(s => s.trim()).filter(Boolean);\nconst includeKeywords = incRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\nconst excludeKeywords = excRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\n\nreturn queries.map((q, idx) => ({\n  json: { query: q, serp_type: idx % 2 === 0 ? 'tags' : 'default', includeKeywords, excludeKeywords }\n}));"
+      }
+    },
+    {
+      "id": "i1000001-0003-4000-8000-000000000003",
+      "name": "Fetch Threads Design via Jina",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        480,
+        80
+      ],
+      "parameters": {
+        "url": "=https://r.jina.ai/https://www.threads.com/search?q={{ encodeURIComponent($json.query) }}&serp_type={{ $json.serp_type }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 25000
+        }
+      }
+    },
+    {
+      "id": "i1000001-0004-4000-8000-000000000004",
+      "name": "Parse & Filter Design Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const results = [];\nconst seenUrls = new Set();\n\nconst opportunityMarkers = ['hiring', 'lowongan', 'loker', 'dibutuhkan', 'dicari', 'looking for', 'butuh', 'open recruitment', 'vacancy', 'apply', 'kirim cv', 'portofolio', 'portfolio', 'send your cv'];\nconst targetKeywords = $('Threads Design Keywords').first().json.includeKeywords || [];\nconst seekerBlocklist = $('Threads Design Keywords').first().json.excludeKeywords || [];\n\nfor (const item of $input.all()) {\n  const md = item.json.data || '';\n  const blocks = md.split(/\\[!\\[Image \\d+: [^\\]]*profile picture\\]\\([^)]+\\)\\]/);\n  for (let i = 1; i < blocks.length; i++) {\n    const block = blocks[i].trim();\n    const mUser = block.match(/^\\((https:\\/\\/www\\.threads\\.(?:com|net)\\/@([A-Za-z0-9_.]+))\\)/);\n    if (!mUser) continue;\n    const profileUrl = mUser[1];\n    const username = mUser[2];\n    const rest = block.slice(mUser[0].length).trim();\n\n    const mPost = rest.match(/\\((https:\\/\\/www\\.threads\\.(?:com|net)\\/@[A-Za-z0-9_.]+\\/post\\/([A-Za-z0-9_-]+))\\)/);\n    const postUrl = mPost ? mPost[1] : profileUrl;\n\n    const lines = [];\n    for (const rawLine of rest.split('\\n')) {\n      const s = rawLine.trim();\n      if (!s || s === 'Translate' || /^[\\d.,]+[KM]?$/.test(s)) continue;\n      if (/^\\[[^\\]]+\\]\\(https:\\/\\/www\\.threads\\.(?:com|net)\\//.test(s)) continue;\n      if (s.startsWith('[![Image')) break;\n      lines.push(s);\n    }\n\n    const text = lines.join('\\n').trim();\n    if (text.length < 45) continue;\n    const lower = text.toLowerCase();\n    if (seekerBlocklist.some(b => lower.includes(b))) continue;\n    if (!opportunityMarkers.some(m => lower.includes(m))) continue;\n    if (targetKeywords.length && !targetKeywords.some(k => lower.includes(k))) continue;\n    if (seenUrls.has(postUrl)) continue;\n    seenUrls.add(postUrl);\n\n    let position = text.split('\\n')[0].trim().slice(0, 75);\n    const posMatch = text.match(/(?:posisi|position|role|hiring|dicari|dibutuhkan|looking for)\\s*[:\\-–|]?\\s*([^\\n•💰📍]{4,70})/i);\n    if (posMatch) {\n      position = posMatch[1].replace(/^[ :\\-–•*⚡|]+/, '').trim().slice(0, 75);\n    }\n\n    let company = `Threads @${username}`;\n    const ptMatch = text.match(/\\b(PT\\.?\\s+[A-Z][A-Za-z0-9 .,&()\\-]{2,40})/);\n    if (ptMatch) company = ptMatch[1].trim();\n\n    const emailMatch = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);\n    const email = emailMatch ? emailMatch[0] : null;\n\n    results.push({\n      json: {\n        company: company.slice(0, 95),\n        position: position.slice(0, 95),\n        url: postUrl,\n        email,\n        date: new Date().toISOString().split('T')[0],\n        raw_text: text.slice(0, 1800)\n      }\n    });\n  }\n}\n\nreturn results.slice(0, 8);"
+      }
+    },
+    {
+      "id": "i1000001-0005-4000-8000-000000000005",
+      "name": "Check Duplicate in Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID_TRACK_B/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filter: { property: 'Source Link', url: { equals: $json.url } } }) }}"
+      }
+    },
+    {
+      "id": "i1000001-0006-4000-8000-000000000006",
+      "name": "If New Design Job",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c-iz-1",
+              "leftValue": "={{ $json.results.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "i1000001-0007-4000-8000-000000000007",
+      "name": "Insert Design Job into Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        64
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_INBOX_DB_ID_TRACK_B' },\n  properties: {\n    'Company / Source': { title: [{ text: { content: $('Parse & Filter Design Jobs').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse & Filter Design Jobs').item.json.position } }] },\n    'Job Track': { select: { name: 'Design & Tutor' } },\n    Platform: { select: { name: 'Threads' } },\n    'Workflow Status': { select: { name: 'Inbox' } },\n    'Generate Docs': { multi_select: [{ name: 'Generate Email' }, { name: 'Generate Cover Letter' }, { name: 'Tailor CV' }] },\n    'Move to Tracking': { checkbox: true },\n    'Scraped Date': { date: { start: $('Parse & Filter Design Jobs').item.json.date } },\n    'Source Link': { url: $('Parse & Filter Design Jobs').item.json.url },\n    'Raw Job Description': { rich_text: [{ text: { content: $('Parse & Filter Design Jobs').item.json.raw_text } }] }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "i1000002-0001-4000-8000-000000000001",
+      "name": "Check Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "i1000002-0000-4000-8000-000000000000",
+      "name": "Webhook Generate Izza Design Docs",
+      "webhookId": "generate-izza-design",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        520
+      ],
+      "parameters": {
+        "path": "generate-izza-design",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "i1000002-0002-4000-8000-000000000002",
+      "name": "Get Izza Design Jobs Ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID_TRACK_B/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"and\": [{\"property\": \"Workflow Status\", \"select\": {\"equals\": \"Ready to Generate\"}}, {\"property\": \"Job Track\", \"select\": {\"equals\": \"Design & Tutor\"}}]}}"
+      }
+    },
+    {
+      "id": "i1000002-0004-4000-8000-000000000004",
+      "name": "Build Izza Design Prompts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const jobsResponse = $('Get Izza Design Jobs Ready').first().json;\nconst items = [];\n\nfor (const page of (jobsResponse.results || [])) {\n  const p = page.properties || {};\n  const company = (p['Company / Source']?.title?.[0]?.plain_text) || 'Company';\n  const position = (p['Position']?.rich_text?.[0]?.plain_text) || 'Graphic Designer / Design Tutor';\n  const rawDesc = (p['Raw Job Description']?.rich_text?.[0]?.plain_text) || '';\n  const sourceLink = p['Source Link']?.url || '';\n  const contactEmail = p['Contact Email']?.email || null;\n  const moveToTracking = p['Move to Tracking']?.checkbox ?? true;\n  const selectedDocs = (p['Generate Docs']?.multi_select || []).map(x => x.name);\n\n  const wantEmail = selectedDocs.length === 0 || selectedDocs.includes('Generate Email');\n  const wantCoverLetter = selectedDocs.length === 0 || selectedDocs.includes('Generate Cover Letter');\n  const wantTailorCv = selectedDocs.length === 0 || selectedDocs.includes('Tailor CV');\n\n  const prompt = `You are an elite Creative Career Strategist and Copywriter for Izzati Adha Pratitis (Graphic Design Instructor & Multidisciplinary Visual Designer).\n\nCANDIDATE DESIGN & TUTOR PROFILE (FACTUAL):\n- Full Name: Izzati Adha Pratitis (Bandung, West Java, Indonesia | Remote)\n- Contact: candidate@example.com | LinkedIn: https://linkedin.com/in/izzatiap\n- Experience:\n  1. Algonova (Remote) — Graphic Design Tutor (2026 – Present): Teach online graphic design classes for children via project-based learning; guide layout, typography, color, composition, visual storytelling; bilingual English-Indonesian instruction; portfolio feedback & parent/academic coordination.\n  2. Freelance (Remote) — Graphic Designer & Video Editor (2022 – Present, 4+ years): Educational materials, social media content, promotional graphics, presentations, infographics, and short-form videos using Adobe Photoshop, Illustrator, Canva, Figma, and After Effects.\n  3. Universitas Padjadjaran (Bandung) — Project Manager & Research Assistant (Feb 2026 – Present): Coordinate digital education & health-tech projects across content, research, design, and dev teams; build learner flows, storyboards, visual materials.\n- Selected Design & EdTech Projects:\n  - ViSTeN Virtual Nursing Learning Simulator (2026–Present): Content flows, UI requirements, visual learning materials for 3D interactive simulation.\n  - BLS Sriwijaya Digital Learning Website (2023): Registered copyright holder (Kemenkumham RI) for asynchronous digital learning website.\n  - Educational Technology Specialist Program (2021–2022): Product design, design thinking, learning products.\n- Education: Master of Nursing (M.Kep., GPA 3.88/4.00) Universitas Padjadjaran; S.Kep. & Ners (GPA 4.00/4.00) Universitas Sriwijaya.\n- Certifications: UX Design (MySkill), Adobe Illustrator (Rubrik Grafis), Adobe After Effects CC (MyEduSolve), Infographic & Data Visualization (Tempo Institute), Product Design & Design Thinking (Karier.mu).\n- Skills: Layout, typography, color theory, branding, visual communication, infographics, video editing, Adobe Photoshop, Illustrator, After Effects, Canva, Figma, bilingual teaching (ID/EN).\n\nTARGET THREADS JOB OPENING (Remote / Full-Time Design or Design Tutor):\nCompany / Poster: ${company}\nRole: ${position}\nOriginal Threads Post:\n${rawDesc}\n\nWRITING & FORMATTING RULES (CRITICAL):\n- Match the language of the Threads post (formal, warm, and creative Indonesian or English).\n- NEVER write short generic 2-line replies! Highlight Izza's 4+ years of multidisciplinary visual design, Algonova bilingual teaching, Adobe/Figma/Canva mastery, and EdTech/storyboard experience.\n- Format \"email_md\", \"cover_letter_md\", and \"tailored_cv_md\" in clean Markdown (.md).\n\n1. \"email_md\" (${wantEmail ? 'REQUIRED' : 'Return \"\"'}):\n   Complete, polished Application Email (180–240 words) in Markdown with **Subject:**, warm opening, 3 specific value bullets (4+ yrs visual design & video editing, Algonova remote design teaching, Adobe/Figma/Canva + UX/EdTech certifications), and polite closing with candidate@example.com & linkedin.com/in/izzatiap.\n\n2. \"cover_letter_md\" (${wantCoverLetter ? 'REQUIRED' : 'Return \"\"'}):\n   Comprehensive 4-paragraph Cover Letter (320–420 words) in Markdown with header, hook, visual design/teaching depth, EdTech/collaboration strengths, and warm professional closing.\n\n3. \"tailored_cv_md\" (${wantTailorCv ? 'REQUIRED' : 'Return \"\"'}):\n   Markdown (.md) CV Tailoring Blueprint: Executive Summary, Matched ATS Keywords, and 5 tailored visual design / teaching impact bullets.\n\n4. \"cv_doc_summary\":\n   A single rich plain-text paragraph (380–520 characters, NO markdown symbols) to replace {{PROFESSIONAL_SUMMARY}} inside Izza's Google Docs Design CV template, tailored specifically to ${position} at ${company}.\n\n5. \"cv_doc_design_skills\":\n   Plain-text comma-separated list of design skills ordered by relevance to ${position} to replace {{DESIGN_SKILLS}}.\n\n6. \"cv_doc_tools_skills\":\n   Plain-text comma-separated list of design/teaching tools ordered by relevance to ${position} to replace {{TOOLS_SKILLS}}.\n\nRespond STRICTLY in valid JSON object with keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_summary\", \"cv_doc_design_skills\", \"cv_doc_tools_skills\".`;\n\n  items.push({\n    json: {\n      inbox_page_id: page.id,\n      company,\n      position,\n      rawDesc,\n      sourceLink,\n      contactEmail,\n      moveToTracking,\n      jobTrack: 'Design & Tutor',\n      platform: 'Threads',\n      wantTailorCv,\n      selectedDocs,\n      prompt\n    }\n  });\n}\n\nreturn items;"
+      }
+    },
+    {
+      "id": "i1000002-0005-4000-8000-000000000005",
+      "name": "OpenAI Generate Izza Design Docs",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "options": {
+          "systemMessage": "You are an elite Creative Career Strategist for Izzati Adha Pratitis. Respond STRICTLY with a valid raw JSON object (no ```json wrapper) containing keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_summary\", \"cv_doc_design_skills\", \"cv_doc_tools_skills\". Every field must be a string."
+        }
+      }
+    },
+    {
+      "id": "i1000002-0005-4000-8000-000000000099",
+      "name": "OpenAI Chat Model (GPT-4o)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        720,
+        640
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "gpt-4o"
+        },
+        "options": {
+          "temperature": 0.45
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "id": "i1000002-0006-4000-8000-000000000006",
+      "name": "Parse Izza Design Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const job = $('Build Izza Design Prompts').item.json;\nlet rawContent = $input.item.json.output || $input.item.json.text || $input.item.json.choices?.[0]?.message?.content || '{}';\nrawContent = String(rawContent).replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/\\s*```$/, '').trim();\nlet parsed = {};\ntry {\n  parsed = JSON.parse(rawContent);\n} catch (e) {\n  const m = rawContent.match(/\\{[\\s\\S]*\\}/);\n  if (m) {\n    try { parsed = JSON.parse(m[0]); } catch (e2) { parsed = { email_md: rawContent }; }\n  } else {\n    parsed = { email_md: rawContent };\n  }\n}\n\nconst toStr = (v) => {\n  if (!v) return '';\n  if (typeof v === 'string') return v;\n  if (v.subject && v.body) return `**Subject:** ${v.subject}\\n\\n${v.body}`;\n  return JSON.stringify(v, null, 2);\n};\n\nconst sanitize = s => String(s || 'Company').replace(/[\\\\/<>:\"|?*\\n\\r]/g, ' ').trim().slice(0, 40);\n\nreturn [{\n  json: {\n    ...job,\n    cv_file_name: `CV Design - Izzati Adha Pratitis - ${sanitize(job.company)} (${sanitize(job.position)})`,\n    generated_email: toStr(parsed.email_md || parsed.email).slice(0, 1900),\n    generated_cover_letter: toStr(parsed.cover_letter_md || parsed.cover_letter).slice(0, 1900),\n    tailored_cv: toStr(parsed.tailored_cv_md || parsed.tailored_cv).slice(0, 1900),\n    cv_doc_summary: toStr(parsed.cv_doc_summary) || 'Graphic Design Instructor and multidisciplinary designer with 4+ years of experience creating educational, social media, and digital visual content, skilled in Adobe Creative Suite, Canva, Figma, and bilingual remote teaching.',\n    cv_doc_design_skills: toStr(parsed.cv_doc_design_skills) || 'Layout, typography, color theory, composition, branding, visual communication, infographics, presentation design, and video editing.',\n    cv_doc_tools_skills: toStr(parsed.cv_doc_tools_skills) || 'Adobe Photoshop, Adobe Illustrator, Adobe After Effects, Canva, Figma, Google Workspace, Zoom, and digital classroom tools.'\n  }\n}];"
+      }
+    },
+    {
+      "id": "i1000002-0007-4000-8000-000000000007",
+      "name": "Duplicate Izza Design CV into MasterCV_Izza_Design",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files/YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID/copy",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDocsOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  name: $json.cv_file_name,\n  parents: ['YOUR_GOOGLE_DRIVE_OUTPUT_FOLDER_ID']\n}) }}"
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "i1000002-0008-4000-8000-000000000008",
+      "name": "Fill Tailored Design CV in Google Docs",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1440,
+        420
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentURL": "={{ $json.id }}",
+        "simple": false,
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "replaceAll",
+              "text": "{{PROFESSIONAL_SUMMARY}}",
+              "replaceText": "={{ $('Parse Izza Design Output').item.json.cv_doc_summary }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{DESIGN_SKILLS}}",
+              "replaceText": "={{ $('Parse Izza Design Output').item.json.cv_doc_design_skills }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{TOOLS_SKILLS}}",
+              "replaceText": "={{ $('Parse Izza Design Output').item.json.cv_doc_tools_skills }}",
+              "matchCase": true
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "i1000002-0009-4000-8000-000000000009",
+      "name": "Save Generated Docs to Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        420
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/pages/{{ $('Parse Izza Design Output').item.json.inbox_page_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  properties: {\n    'Workflow Status': { select: { name: 'Generated & Moved' } },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse Izza Design Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse Izza Design Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse Izza Design Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Izza Design CV into MasterCV_Izza_Design').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "i1000002-0010-4000-8000-000000000010",
+      "name": "If Move to Tracking Checked",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c-iz-m1",
+              "leftValue": "={{ $('Parse Izza Design Output').item.json.moveToTracking }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "i1000002-0011-4000-8000-000000000011",
+      "name": "Copy Design Job + Docs to DB Applications — Izza",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        404
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_TRACKING_DB_ID_TRACK_B' },\n  properties: {\n    Company: { title: [{ text: { content: $('Parse Izza Design Output').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse Izza Design Output').item.json.position } }] },\n    'Job Track': { select: { name: 'Design & Tutor' } },\n    Platform: { select: { name: 'Threads' } },\n    Status: { multi_select: [{ name: 'Applied' }] },\n    'Next Action': { multi_select: [{ name: 'Send email' }] },\n    'Application Date': { date: { start: new Date().toISOString().split('T')[0] } },\n    'Reference Link': { url: $('Parse Izza Design Output').item.json.sourceLink },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse Izza Design Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse Izza Design Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse Izza Design Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Izza Design CV into MasterCV_Izza_Design').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  },\n  children: [\n    {\n      object: 'block',\n      type: 'callout',\n      callout: {\n        icon: { type: 'emoji', emoji: '🎨' },\n        rich_text: [\n          { type: 'text', text: { content: 'Tailored Google Docs CV Design (in MasterCV_Izza_Design): ' } },\n          { type: 'text', text: { content: 'Open Google Docs CV', link: { url: `https://docs.google.com/document/d/${$('Duplicate Izza Design CV into MasterCV_Izza_Design').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` } } },\n          { type: 'text', text: { content: '  |  ' } },\n          { type: 'text', text: { content: 'Download PDF Instantly', link: { url: `https://docs.google.com/document/d/${$('Duplicate Izza Design CV into MasterCV_Izza_Design').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/export?format=pdf` } } }\n        ]\n      }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '✉️ Generated Application Email (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza Design Output').item.json.generated_email || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📄 Generated Cover Letter (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza Design Output').item.json.generated_cover_letter || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📑 Tailored CV Design Summary (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza Design Output').item.json.tailored_cv || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📌 Original Threads Post' } }] }\n    },\n    {\n      object: 'block',\n      type: 'paragraph',\n      paragraph: { rich_text: [{ type: 'text', text: { content: $('Parse Izza Design Output').item.json.rawDesc } }] }\n    }\n  ]\n}) }}"
+      }
+    },
+    {
+      "id": "cfg-OgMvAvuILgdIgwMf",
+      "name": "Fetch Notion Search Config",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_SEARCH_CONFIG_DB_ID/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"property\": \"Track\", \"title\": {\"equals\": \"Izza - Design & Tutor\"}}}"
+      }
+    }
+  ],
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Scrape Izza Design": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Threads Design Keywords": {
+      "main": [
+        [
+          {
+            "node": "Fetch Threads Design via Jina",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Threads Design via Jina": {
+      "main": [
+        [
+          {
+            "node": "Parse & Filter Design Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Filter Design Jobs": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate in Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate in Izza Inbox": {
+      "main": [
+        [
+          {
+            "node": "If New Design Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If New Design Job": {
+      "main": [
+        [
+          {
+            "node": "Insert Design Job into Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Get Izza Design Jobs Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Generate Izza Design Docs": {
+      "main": [
+        [
+          {
+            "node": "Get Izza Design Jobs Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Izza Design Jobs Ready": {
+      "main": [
+        [
+          {
+            "node": "Build Izza Design Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Izza Design Prompts": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Generate Izza Design Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model (GPT-4o)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "OpenAI Generate Izza Design Docs",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Generate Izza Design Docs": {
+      "main": [
+        [
+          {
+            "node": "Parse Izza Design Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Izza Design Output": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Izza Design CV into MasterCV_Izza_Design",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Izza Design CV into MasterCV_Izza_Design": {
+      "main": [
+        [
+          {
+            "node": "Fill Tailored Design CV in Google Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill Tailored Design CV in Google Docs": {
+      "main": [
+        [
+          {
+            "node": "Save Generated Docs to Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Generated Docs to Izza Inbox": {
+      "main": [
+        [
+          {
+            "node": "If Move to Tracking Checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Move to Tracking Checked": {
+      "main": [
+        [
+          {
+            "node": "Copy Design Job + Docs to DB Applications — Izza",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Notion Search Config": {
+      "main": [
+        [
+          {
+            "node": "Threads Design Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

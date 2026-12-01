@@ -1,0 +1,772 @@
+{
+  "name": "Job OS Izza - 2. Dosen & Pendidikan (LinkedIn)",
+  "nodes": [
+    {
+      "id": "i2000001-0001-4000-8000-000000000001",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "i2000001-0000-4000-8000-000000000000",
+      "name": "Webhook Scrape Izza Dosen",
+      "webhookId": "scrape-izza-dosen",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {
+        "path": "scrape-izza-dosen",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "i2000001-0002-4000-8000-000000000002",
+      "name": "LinkedIn Dosen Keywords",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const row = ($input.first().json.results || [])[0];\nif (!row) return [];\nconst p = row.properties || {};\nconst isActive = p['Active']?.checkbox ?? true;\nif (!isActive) return [];\n\nconst kwRaw = p['Search Keywords']?.rich_text?.[0]?.plain_text || '';\nconst incRaw = p['Must Include']?.rich_text?.[0]?.plain_text || '';\nconst excRaw = p['Exclude Keywords']?.rich_text?.[0]?.plain_text || '';\nconst locRaw = p['Location']?.rich_text?.[0]?.plain_text || 'Indonesia';\nconst requireVisaAbroad = p['Require Visa / Relocation (Abroad)']?.checkbox ?? true;\n\nconst queries = kwRaw.split(',').map(s => s.trim()).filter(Boolean);\nconst locations = locRaw.split(',').map(s => s.trim()).filter(Boolean);\nconst includeKeywords = incRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\nconst excludeKeywords = excRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);\n\nconst domesticMarkers = ['indonesia', 'jakarta', 'jabodetabek', 'cikarang', 'bekasi', 'bandung', 'surabaya', 'tangerang', 'depok', 'bogor', 'semarang', 'yogyakarta', 'jogja', 'medan', 'palembang', 'bali', 'karawang', 'batam', 'makassar', 'remote'];\n\nconst items = [];\nfor (const loc of locations) {\n  const isDomestic = domesticMarkers.some(d => loc.toLowerCase().includes(d));\n  const isAbroad = !isDomestic;\n  // Normalize \"Jabodetabek\" -> \"Jakarta Metropolitan Area\" for LinkedIn geo search\n  const linkedinLoc = loc.toLowerCase() === 'jabodetabek' ? 'Jakarta Metropolitan Area' : loc;\n\n  for (const q of queries) {\n    const finalQuery = (isAbroad && requireVisaAbroad)\n      ? `${q} (\"relocation\" OR \"visa sponsorship\" OR \"visa provided\")`\n      : q;\n    items.push({\n      json: {\n        query: finalQuery,\n        raw_query: q,\n        location: linkedinLoc,\n        is_abroad: isAbroad,\n        visa_filter_applied: isAbroad && requireVisaAbroad,\n        includeKeywords,\n        excludeKeywords\n      }\n    });\n  }\n}\n\n// Cap to 12 combinations per run to keep execution fast and avoid rate limits\nreturn items.slice(0, 12);"
+      }
+    },
+    {
+      "id": "i2000001-0003-4000-8000-000000000003",
+      "name": "Fetch LinkedIn Dosen Jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        480,
+        80
+      ],
+      "parameters": {
+        "url": "=https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={{ encodeURIComponent($json.query) }}&location={{ encodeURIComponent($json.location) }}&start=0",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2500
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "i2000001-0004-4000-8000-000000000004",
+      "name": "Parse & Filter Dosen Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const results = [];\nconst seenUrls = new Set();\n\nconst unescapeHtml = (s) => String(s || '')\n  .replace(/&amp;/g, '&')\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>')\n  .replace(/&quot;/g, '\"')\n  .replace(/&#39;/g, \"'\")\n  .replace(/&nbsp;/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nfor (const item of $input.all()) {\n  const html = item.json.data || '';\n  const cards = html.split('<li>').slice(1);\n  for (const c of cards) {\n    const mTitle = c.match(/base-search-card__title[^>]*>([\\s\\S]*?)<\\/h3>/);\n    const mComp = c.match(/base-search-card__subtitle[^>]*>[\\s\\S]*?<a[^>]*>([\\s\\S]*?)<\\/a>/) ||\n                  c.match(/base-search-card__subtitle[^>]*>([\\s\\S]*?)<\\/h4>/);\n    const mLoc = c.match(/job-search-card__location[^>]*>([\\s\\S]*?)<\\/span>/);\n    const mLink = c.match(/href=\"(https:\\/\\/[^\"]*linkedin\\.com\\/jobs\\/view\\/[^\"]+)\"/);\n    const mDate = c.match(/datetime=\"(\\d{4}-\\d{2}-\\d{2})\"/);\n\n    if (!mTitle || !mLink) continue;\n    const position = unescapeHtml(mTitle[1]);\n    const companyRaw = mComp ? unescapeHtml(mComp[1]) : 'Institution';\n    const location = mLoc ? unescapeHtml(mLoc[1]) : 'Indonesia';\n    const url = mLink[1].split('?')[0];\n    const date = mDate ? mDate[1] : new Date().toISOString().split('T')[0];\n\n    const lowerPos = position.toLowerCase();\n    const keepKeywords = $('LinkedIn Dosen Keywords').first().json.includeKeywords || [];\n    const excludeKeywords = $('LinkedIn Dosen Keywords').first().json.excludeKeywords || [];\n    if (keepKeywords.length && !keepKeywords.some(k => lowerPos.includes(k))) continue;\n    if (excludeKeywords.some(ex => lowerPos.includes(ex))) continue;\n    if (seenUrls.has(url)) continue;\n    seenUrls.add(url);\n\n    results.push({\n      json: {\n        company: `${companyRaw} (${location})`.slice(0, 95),\n        position: position.slice(0, 95),\n        url,\n        date,\n        raw_text: `LinkedIn Academic / Education Job Opening\\nInstitution: ${companyRaw}\\nPosition: ${position}\\nLocation: ${location}\\nPosted: ${date}\\nLink: ${url}`\n      }\n    });\n  }\n}\n\nreturn results.slice(0, 8);"
+      }
+    },
+    {
+      "id": "i2000001-0005-4000-8000-000000000005",
+      "name": "Check Duplicate in Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID_TRACK_B/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filter: { property: 'Source Link', url: { equals: $json.url } } }) }}"
+      }
+    },
+    {
+      "id": "i2000001-0006-4000-8000-000000000006",
+      "name": "If New Dosen Job",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c-izd-1",
+              "leftValue": "={{ $json.results.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "i2000001-0007-4000-8000-000000000007",
+      "name": "Insert Dosen Job into Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        64
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_INBOX_DB_ID_TRACK_B' },\n  properties: {\n    'Company / Source': { title: [{ text: { content: $('Parse & Filter Dosen Jobs').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse & Filter Dosen Jobs').item.json.position } }] },\n    'Job Track': { select: { name: 'Dosen & Pendidikan' } },\n    Platform: { select: { name: 'LinkedIn' } },\n    'Workflow Status': { select: { name: 'Inbox' } },\n    'Generate Docs': { multi_select: [{ name: 'Generate Email' }, { name: 'Generate Cover Letter' }, { name: 'Tailor CV' }] },\n    'Move to Tracking': { checkbox: true },\n    'Scraped Date': { date: { start: $('Parse & Filter Dosen Jobs').item.json.date } },\n    'Source Link': { url: $('Parse & Filter Dosen Jobs').item.json.url },\n    'Raw Job Description': { rich_text: [{ text: { content: $('Parse & Filter Dosen Jobs').item.json.raw_text } }] }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "i2000002-0001-4000-8000-000000000001",
+      "name": "Check Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "i2000002-0000-4000-8000-000000000000",
+      "name": "Webhook Generate Izza Dosen Docs",
+      "webhookId": "generate-izza-dosen",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        520
+      ],
+      "parameters": {
+        "path": "generate-izza-dosen",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "i2000002-0002-4000-8000-000000000002",
+      "name": "Get Izza Dosen Jobs Ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_INBOX_DB_ID_TRACK_B/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"and\": [{\"property\": \"Workflow Status\", \"select\": {\"equals\": \"Ready to Generate\"}}, {\"property\": \"Job Track\", \"select\": {\"equals\": \"Dosen & Pendidikan\"}}]}}"
+      }
+    },
+    {
+      "id": "i2000002-0004-4000-8000-000000000004",
+      "name": "Build Izza Dosen Prompts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const jobsResponse = $('Get Izza Dosen Jobs Ready').first().json;\nconst items = [];\n\nfor (const page of (jobsResponse.results || [])) {\n  const p = page.properties || {};\n  const company = (p['Company / Source']?.title?.[0]?.plain_text) || 'University / Institution';\n  const position = (p['Position']?.rich_text?.[0]?.plain_text) || 'Lecturer / Academic Role';\n  const rawDesc = (p['Raw Job Description']?.rich_text?.[0]?.plain_text) || '';\n  const sourceLink = p['Source Link']?.url || '';\n  const contactEmail = p['Contact Email']?.email || null;\n  const moveToTracking = p['Move to Tracking']?.checkbox ?? true;\n  const selectedDocs = (p['Generate Docs']?.multi_select || []).map(x => x.name);\n\n  const wantEmail = selectedDocs.length === 0 || selectedDocs.includes('Generate Email');\n  const wantCoverLetter = selectedDocs.length === 0 || selectedDocs.includes('Generate Cover Letter');\n  const wantTailorCv = selectedDocs.length === 0 || selectedDocs.includes('Tailor CV');\n\n  const prompt = `You are an elite Academic Career Strategist and University Application Writer for Ns. Izzati Adha Pratitis, S.Kep., M.Kep.\n\nCANDIDATE ACADEMIC MASTER PROFILE (FACTUAL):\n- Full Name & Titles: Ns. Izzati Adha Pratitis, S.Kep., M.Kep. (Bandung, West Java, Indonesia)\n- Contact: candidate@example.com | LinkedIn: https://linkedin.com/in/izzatiap | ORCID: 0009-0006-2699-6610\n- Education:\n  1. Master of Nursing (M.Kep.), Critical Care Nursing — Universitas Padjadjaran (2025–2026), GPA 3.88/4.00. Thesis: \"The Effect of an Artificial Intelligence-Based Multicomponent Chatbot Intervention on Anxiety Among Family Members of Patients in the Intensive Care Unit\" (44-participant pilot study, ANCOVA).\n  2. Professional Nurse Program (Ners) — Universitas Sriwijaya (2023–2024), GPA 4.00/4.00.\n  3. Bachelor of Nursing Science (S.Kep.) — Universitas Sriwijaya (2019–2023), GPA 3.70/4.00. Thesis: BLS Sriwijaya Website-Based Asynchronous Basic Life Support Learning Media.\n- Academic, Research & Teaching Experience:\n  1. Project Manager & Research Assistant — Digital Nursing Initiatives, Universitas Padjadjaran (Feb 2026–Present): Leads ViSTeN 3D Virtual Nursing OSCE Simulator (clinical scenarios, decision points, rubrics), Remote Sensing Wearable Device for Fall Detection, and SMART-BP Care.\n  2. Graphic Design Mentor — Algonova (2026–Present): Bilingual English-Indonesian online instruction, structured learner feedback, and visual educational media.\n  3. Research Assistant — BLS Sriwijaya Digital Learning Project, Universitas Sriwijaya (2023).\n- Clinical Experience: RSUP Dr. Hasan Sadikin Bandung (ED, CICU, MICU, GICU) & RSUP Dr. Mohammad Hoesin Palembang.\n- Publications & IP: 7 peer-reviewed publications (2022–2026) including Corresponding Author in Media Keperawatan Indonesia (2026), MAHESA (2026), Jurnal Keperawatan (2023); Registered Copyright (HKI ID 000503939) for BLS Sriwijaya; Bronze Medal AISEEF 2024; BTCLS Certified (PPNI 2024).\n\nTARGET LINKEDIN ACADEMIC / EDUCATION OPENING:\nInstitution: ${company}\nPosition: ${position}\nJob Details:\n${rawDesc}\n\nWRITING & FORMATTING RULES (CRITICAL):\n- Write in formal, dignified academic tone (Indonesian if Indonesian university/title like \"Dosen\", or formal Academic English if international/English title).\n- Highlight Tri Dharma Perguruan Tinggi readiness: Pengajaran (OSCE/Simulation, Critical Care, Bilingual EdTech), Penelitian (7 peer-reviewed publications, AI & Digital Health, ANCOVA/Scoping Review), and Pengabdian/Klinis (RSUP Hasan Sadikin, BTCLS, HKI).\n- Format \"email_md\", \"cover_letter_md\", and \"tailored_cv_md\" in clean Markdown (.md).\n\n1. \"email_md\" (${wantEmail ? 'REQUIRED' : 'Return \"\"'}):\n   Formal, persuasive Academic Application Email (190–250 words) in Markdown with **Subject:** (including full academic title Ns. Izzati Adha Pratitis, S.Kep., M.Kep.), respectful academic salutation, 3 quantified academic highlights (M.Kep Unpad GPA 3.88 & Ners GPA 4.00, 7 peer-reviewed publications + HKI + Bronze Medal AISEEF, and ViSTeN 3D OSCE Simulator & teaching experience), and formal sign-off with ORCID & LinkedIn.\n\n2. \"cover_letter_md\" (${wantCoverLetter ? 'REQUIRED' : 'Return \"\"'}):\n   Comprehensive 4-paragraph Academic Cover Letter (350–450 words) in Markdown suitable for a Lecturer / Dosen / Academic Educator position.\n\n3. \"tailored_cv_md\" (${wantTailorCv ? 'REQUIRED' : 'Return \"\"'}):\n   Markdown (.md) Academic CV Tailoring Summary: Tailored Academic Profile, Teaching & Research Alignment, and 5 key academic highlights.\n\n4. \"cv_doc_academic_profile\":\n   A single, dignified plain-text paragraph (400–550 characters, NO markdown symbols) to replace {{ACADEMIC_PROFILE}} inside Izza's Google Docs Academic CV template, tailored specifically to ${position} at ${company}.\n\n5. \"cv_doc_teaching_interests\":\n   Plain-text semicolon-separated list of teaching interests tailored to ${position} to replace {{TEACHING_INTERESTS}}.\n\n6. \"cv_doc_research_interests\":\n   Plain-text semicolon-separated list of research interests tailored to ${position} to replace {{RESEARCH_INTERESTS}}.\n\nRespond STRICTLY in valid JSON object with keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_academic_profile\", \"cv_doc_teaching_interests\", \"cv_doc_research_interests\".`;\n\n  items.push({\n    json: {\n      inbox_page_id: page.id,\n      company,\n      position,\n      rawDesc,\n      sourceLink,\n      contactEmail,\n      moveToTracking,\n      jobTrack: 'Dosen & Pendidikan',\n      platform: 'LinkedIn',\n      wantTailorCv,\n      selectedDocs,\n      prompt\n    }\n  });\n}\n\nreturn items;"
+      }
+    },
+    {
+      "id": "i2000002-0005-4000-8000-000000000005",
+      "name": "OpenAI Generate Izza Dosen Docs",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "options": {
+          "systemMessage": "You are an elite Academic Career Strategist for Ns. Izzati Adha Pratitis, S.Kep., M.Kep. Respond STRICTLY with a valid raw JSON object (no ```json wrapper) containing keys: \"email_md\", \"cover_letter_md\", \"tailored_cv_md\", \"cv_doc_academic_profile\", \"cv_doc_teaching_interests\", \"cv_doc_research_interests\". Every field must be a string."
+        }
+      }
+    },
+    {
+      "id": "i2000002-0005-4000-8000-000000000099",
+      "name": "OpenAI Chat Model (GPT-4o)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        720,
+        640
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "gpt-4o"
+        },
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "id": "i2000002-0006-4000-8000-000000000006",
+      "name": "Parse Izza Dosen Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const job = $('Build Izza Dosen Prompts').item.json;\nlet rawContent = $input.item.json.output || $input.item.json.text || $input.item.json.choices?.[0]?.message?.content || '{}';\nrawContent = String(rawContent).replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/\\s*```$/, '').trim();\nlet parsed = {};\ntry {\n  parsed = JSON.parse(rawContent);\n} catch (e) {\n  const m = rawContent.match(/\\{[\\s\\S]*\\}/);\n  if (m) {\n    try { parsed = JSON.parse(m[0]); } catch (e2) { parsed = { email_md: rawContent }; }\n  } else {\n    parsed = { email_md: rawContent };\n  }\n}\n\nconst toStr = (v) => {\n  if (!v) return '';\n  if (typeof v === 'string') return v;\n  if (v.subject && v.body) return `**Subject:** ${v.subject}\\n\\n${v.body}`;\n  return JSON.stringify(v, null, 2);\n};\n\nconst sanitize = s => String(s || 'Institution').replace(/[\\\\/<>:\"|?*\\n\\r]/g, ' ').trim().slice(0, 40);\n\nreturn [{\n  json: {\n    ...job,\n    cv_file_name: `Academic CV - Ns. Izzati Adha Pratitis - ${sanitize(job.company)} (${sanitize(job.position)})`,\n    generated_email: toStr(parsed.email_md || parsed.email).slice(0, 1900),\n    generated_cover_letter: toStr(parsed.cover_letter_md || parsed.cover_letter).slice(0, 1900),\n    tailored_cv: toStr(parsed.tailored_cv_md || parsed.tailored_cv).slice(0, 1900),\n    cv_doc_academic_profile: toStr(parsed.cv_doc_academic_profile) || 'Master of Nursing graduate in Critical Care Nursing (Universitas Padjadjaran, GPA 3.88/4.00) with 7 peer-reviewed publications, interdisciplinary digital nursing education leadership, and OSCE simulation development.',\n    cv_doc_teaching_interests: toStr(parsed.cv_doc_teaching_interests) || 'Critical care nursing; emergency nursing; medical-surgical nursing; basic life support; nursing simulation and OSCE; evidence-based nursing; nursing informatics and digital health.',\n    cv_doc_research_interests: toStr(parsed.cv_doc_research_interests) || 'Artificial intelligence in nursing; digital health interventions; technology-enhanced nursing education; family support in intensive care; wearable early-warning systems; scoping and systematic reviews.'\n  }\n}];"
+      }
+    },
+    {
+      "id": "i2000002-0007-4000-8000-000000000007",
+      "name": "Duplicate Academic CV into MasterCV_Izza_Dosen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files/YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID/copy",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDocsOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  name: $json.cv_file_name,\n  parents: ['YOUR_GOOGLE_DRIVE_OUTPUT_FOLDER_ID']\n}) }}"
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "i2000002-0008-4000-8000-000000000008",
+      "name": "Fill Tailored Academic CV in Google Docs",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1440,
+        420
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentURL": "={{ $json.id }}",
+        "simple": false,
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "replaceAll",
+              "text": "{{ACADEMIC_PROFILE}}",
+              "replaceText": "={{ $('Parse Izza Dosen Output').item.json.cv_doc_academic_profile }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{TEACHING_INTERESTS}}",
+              "replaceText": "={{ $('Parse Izza Dosen Output').item.json.cv_doc_teaching_interests }}",
+              "matchCase": true
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{RESEARCH_INTERESTS}}",
+              "replaceText": "={{ $('Parse Izza Dosen Output').item.json.cv_doc_research_interests }}",
+              "matchCase": true
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "YOUR_GOOGLE_DOCS_CREDENTIAL_ID",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "id": "i2000002-0009-4000-8000-000000000009",
+      "name": "Save Generated Dosen Docs to Izza Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        420
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/pages/{{ $('Parse Izza Dosen Output').item.json.inbox_page_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  properties: {\n    'Workflow Status': { select: { name: 'Generated & Moved' } },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse Izza Dosen Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse Izza Dosen Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse Izza Dosen Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Academic CV into MasterCV_Izza_Dosen').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  }\n}) }}"
+      }
+    },
+    {
+      "id": "i2000002-0010-4000-8000-000000000010",
+      "name": "If Move to Tracking Checked",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c-izd-m1",
+              "leftValue": "={{ $('Parse Izza Dosen Output').item.json.moveToTracking }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "i2000002-0011-4000-8000-000000000011",
+      "name": "Copy Dosen Job + Docs to DB Applications — Izza",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        404
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  parent: { database_id: 'YOUR_NOTION_TRACKING_DB_ID_TRACK_B' },\n  properties: {\n    Company: { title: [{ text: { content: $('Parse Izza Dosen Output').item.json.company } }] },\n    Position: { rich_text: [{ text: { content: $('Parse Izza Dosen Output').item.json.position } }] },\n    'Job Track': { select: { name: 'Dosen & Pendidikan' } },\n    Platform: { select: { name: 'LinkedIn' } },\n    Status: { multi_select: [{ name: 'Applied' }] },\n    'Next Action': { multi_select: [{ name: 'Send email' }] },\n    'Application Date': { date: { start: new Date().toISOString().split('T')[0] } },\n    'Reference Link': { url: $('Parse Izza Dosen Output').item.json.sourceLink },\n    'Generated Email': { rich_text: [{ text: { content: $('Parse Izza Dosen Output').item.json.generated_email || '-' } }] },\n    'Generated Cover Letter': { rich_text: [{ text: { content: $('Parse Izza Dosen Output').item.json.generated_cover_letter || '-' } }] },\n    'Tailored CV Summary': { rich_text: [{ text: { content: $('Parse Izza Dosen Output').item.json.tailored_cv || '-' } }] },\n    'Tailored CV Docs Link': { url: `https://docs.google.com/document/d/${$('Duplicate Academic CV into MasterCV_Izza_Dosen').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` }\n  },\n  children: [\n    {\n      object: 'block',\n      type: 'callout',\n      callout: {\n        icon: { type: 'emoji', emoji: '🎓' },\n        rich_text: [\n          { type: 'text', text: { content: 'Tailored Academic CV (in MasterCV_Izza_Dosen): ' } },\n          { type: 'text', text: { content: 'Open Google Docs Academic CV', link: { url: `https://docs.google.com/document/d/${$('Duplicate Academic CV into MasterCV_Izza_Dosen').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/edit` } } },\n          { type: 'text', text: { content: '  |  ' } },\n          { type: 'text', text: { content: 'Download PDF Instantly', link: { url: `https://docs.google.com/document/d/${$('Duplicate Academic CV into MasterCV_Izza_Dosen').item.json.id || 'YOUR_GOOGLE_DOCS_CV_TEMPLATE_ID'}/export?format=pdf` } } }\n        ]\n      }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '✉️ Generated Academic Application Email (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza Dosen Output').item.json.generated_email || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📄 Generated Academic Cover Letter (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza Dosen Output').item.json.generated_cover_letter || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📑 Tailored Academic CV Summary (.md)' } }] }\n    },\n    {\n      object: 'block',\n      type: 'code',\n      code: { language: 'markdown', rich_text: [{ type: 'text', text: { content: $('Parse Izza Dosen Output').item.json.tailored_cv || 'Not requested' } }] }\n    },\n    {\n      object: 'block',\n      type: 'heading_2',\n      heading_2: { rich_text: [{ type: 'text', text: { content: '📌 Original LinkedIn Job Posting' } }] }\n    },\n    {\n      object: 'block',\n      type: 'paragraph',\n      paragraph: { rich_text: [{ type: 'text', text: { content: $('Parse Izza Dosen Output').item.json.rawDesc } }] }\n    }\n  ]\n}) }}"
+      }
+    },
+    {
+      "id": "cfg-v7noS3V0PF29Rj8E",
+      "name": "Fetch Notion Search Config",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/databases/YOUR_NOTION_SEARCH_CONFIG_DB_ID/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_NOTION_INTEGRATION_TOKEN"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"filter\": {\"property\": \"Track\", \"title\": {\"equals\": \"Izza - Dosen & Pendidikan\"}}}"
+      }
+    }
+  ],
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Scrape Izza Dosen": {
+      "main": [
+        [
+          {
+            "node": "Fetch Notion Search Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LinkedIn Dosen Keywords": {
+      "main": [
+        [
+          {
+            "node": "Fetch LinkedIn Dosen Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch LinkedIn Dosen Jobs": {
+      "main": [
+        [
+          {
+            "node": "Parse & Filter Dosen Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Filter Dosen Jobs": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate in Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate in Izza Inbox": {
+      "main": [
+        [
+          {
+            "node": "If New Dosen Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If New Dosen Job": {
+      "main": [
+        [
+          {
+            "node": "Insert Dosen Job into Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Get Izza Dosen Jobs Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Generate Izza Dosen Docs": {
+      "main": [
+        [
+          {
+            "node": "Get Izza Dosen Jobs Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Izza Dosen Jobs Ready": {
+      "main": [
+        [
+          {
+            "node": "Build Izza Dosen Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Izza Dosen Prompts": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Generate Izza Dosen Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model (GPT-4o)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "OpenAI Generate Izza Dosen Docs",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Generate Izza Dosen Docs": {
+      "main": [
+        [
+          {
+            "node": "Parse Izza Dosen Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Izza Dosen Output": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Academic CV into MasterCV_Izza_Dosen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Academic CV into MasterCV_Izza_Dosen": {
+      "main": [
+        [
+          {
+            "node": "Fill Tailored Academic CV in Google Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill Tailored Academic CV in Google Docs": {
+      "main": [
+        [
+          {
+            "node": "Save Generated Dosen Docs to Izza Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Generated Dosen Docs to Izza Inbox": {
+      "main": [
+        [
+          {
+            "node": "If Move to Tracking Checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Move to Tracking Checked": {
+      "main": [
+        [
+          {
+            "node": "Copy Dosen Job + Docs to DB Applications — Izza",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Notion Search Config": {
+      "main": [
+        [
+          {
+            "node": "LinkedIn Dosen Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
